@@ -449,6 +449,74 @@ pub fn current_bar() -> Option<usize> {
     })
 }
 
+/// The chord sounding right now during practice playback, and the next one.
+#[derive(Debug, Clone)]
+pub struct NowChord {
+    pub chord: String,
+    pub bar: usize,
+    pub note_index: usize,
+    pub next: Option<(String, usize, usize)>, // (chord, bar, note_index)
+    pub counting_in: bool,
+    /// Fraction of the current bar already played (0..1).
+    pub bar_fraction: f32,
+}
+
+pub fn now_chord() -> Option<NowChord> {
+    let ctx = ensure_ctx()?;
+    let now = ctx.current_time();
+    STATE.with(|s| {
+        let st = s.borrow();
+        let pb = st.song.as_ref()?;
+        let elapsed = ((now - pb.start_time) as f32).max(0.0);
+        let evs = &pb.schedule.chord_events;
+        if evs.is_empty() {
+            return None;
+        }
+        if elapsed < pb.schedule.count_in_secs {
+            let (t, chord, bar, note_index) = &evs[0];
+            let _ = t;
+            return Some(NowChord {
+                chord: chord.clone(),
+                bar: *bar,
+                note_index: *note_index,
+                next: evs.get(1).map(|e| (e.1.clone(), e.2, e.3)),
+                counting_in: true,
+                bar_fraction: 0.0,
+            });
+        }
+        let t = elapsed;
+        let mut idx = 0usize;
+        for (i, e) in evs.iter().enumerate() {
+            if t >= e.0 {
+                idx = i;
+            }
+        }
+        let (_, chord, bar, note_index) = &evs[idx];
+        // fraction through this bar (from its bar_start up to the next bar/chord span end)
+        let bar = *bar;
+        let bar_start_abs = pb
+            .schedule
+            .bar_starts
+            .iter()
+            .find(|(b, _)| *b == bar)
+            .map(|(_, s)| *s + pb.schedule.count_in_secs)
+            .unwrap_or(0.0);
+        let bar_fraction = if pb.schedule.bar_dur > 0.0 {
+            ((elapsed - bar_start_abs) / pb.schedule.bar_dur).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        Some(NowChord {
+            chord: chord.clone(),
+            bar,
+            note_index: *note_index,
+            next: evs.get(idx + 1).map(|e| (e.1.clone(), e.2, e.3)),
+            counting_in: false,
+            bar_fraction,
+        })
+    })
+}
+
 /// (count-in aware) playback progress: (absolute bar, fraction 0..1 of the whole schedule).
 pub fn playback_progress() -> Option<(usize, f32)> {
     let ctx = ensure_ctx()?;

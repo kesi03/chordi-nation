@@ -119,6 +119,30 @@ audio{width:100%;margin-top:8px}
   aside.sidebar{position:static;max-height:none;border-right:none;border-bottom:1px solid var(--line)}
   .bar-edit{grid-template-columns:26px 90px 1fr;grid-auto-rows:auto}
 }
+/* ---------- play-along chord view ---------- */
+.playalong{display:grid;grid-template-columns:340px 250px 1fr;gap:16px;align-items:start}
+.now-panel,.next-panel,.pa-context{background:#fffdf6;border:1px solid #e3d5b8;border-radius:10px;padding:14px}
+.now-label{font-size:12px;font-weight:800;letter-spacing:.12em;color:#9a5b00;text-align:center}
+.now-chord-name{font-size:74px;font-weight:800;line-height:1.05;text-align:center;color:#2a2118}
+.next-chord-name{font-size:40px;font-weight:800;text-align:center;color:#2a2118}
+.now-sub{text-align:center;color:#7a6a52;font-size:13px;margin-bottom:6px}
+.big-chord{display:flex;justify-content:center}
+.big-chord svg{width:300px;height:auto}
+.next-chord-box{display:flex;justify-content:center}
+.next-chord-box .chord-box{border:none;background:none;padding:4px}
+.bar-progress{height:10px;background:#eee2c4;border:1px solid #e3d5b8;border-radius:5px;overflow:hidden;margin:8px 0 4px}
+.bar-progress-fill{height:100%;background:linear-gradient(90deg,var(--accent),#5c7a3f)}
+.hint-dark{font-size:12.5px;color:#7a6a52;line-height:1.5;margin-top:8px}
+.chord-timeline{display:flex;flex-wrap:wrap;gap:7px;margin-top:8px}
+.tl-chip{background:#f3ead0;border:1px solid #cbbd97;color:#2a2118;border-radius:999px;padding:6px 12px;font-size:13px}
+.tl-chip:hover{border-color:#9a5b00}
+.tl-chip.current{background:var(--accent);border-color:#9a5b00;font-weight:800}
+.chord-changes{font-size:12px;font-weight:700;color:#9a5b00;margin:2px 0}
+.place-bar{display:flex;align-items:center;gap:9px;flex-wrap:wrap;background:#fffdf6;border:1px solid #e3d5b8;border-radius:10px;padding:10px 14px;margin-bottom:14px}
+.place-bar .sel{font-weight:700;color:#9a5b00}
+.place-bar input{background:#fff;border:1px solid #cbbd97;border-radius:7px;padding:6px 9px;font-size:14px;color:#2a2118;width:110px}
+@media (max-width:1100px){.playalong{grid-template-columns:1fr}}
+
 /* ---------- transport bar ---------- */
 .transport{display:flex;align-items:center;gap:14px;flex-wrap:wrap;
   padding:10px 20px;background:linear-gradient(180deg,#2b241b,#1d1811);

@@ -33,9 +33,22 @@ fn lyric_units_for(lyrics: &str, notes: &[crate::model::MelodyNote]) -> Vec<Stri
     units
 }
 
-fn staff_svg(bar: &Bar) -> Html {
+fn staff_svg(
+    bar: &Bar,
+    bar_idx: usize,
+    selected_bar: usize,
+    selected_note: usize,
+    on_note: Option<&Callback<(usize, usize)>>,
+) -> Html {
     let notes = bar.notes();
     let lyric_units = lyric_units_for(&bar.lyrics, &notes);
+    // chord-change labels anchored to specific notes (beyond the bar chord)
+    let placement_labels: Vec<(usize, String)> = bar
+        .effective_placements()
+        .into_iter()
+        .filter(|p| p.note_index > 0)
+        .map(|p| (p.note_index, p.chord))
+        .collect();
     let mut pitched_idx = 0usize;
     let mut elements: Vec<Html> = Vec::new();
     // staff lines: bottom E4 (y=66) to top F5 (y=34), line spacing 8px
@@ -95,12 +108,39 @@ fn staff_svg(bar: &Bar) -> Html {
                     });
                 }
                 let filled = note.beats < 2.0;
-                let fill = if filled { "#2a2118" } else { "#fffaf0" };
-                elements.push(html! {
-                    <ellipse cx={format!("{:.0}", x)} cy={format!("{:.0}", y)} rx="7" ry="5"
-                             fill={fill} stroke="#2a2118" stroke-width="1.5"
-                             transform={format!("rotate(-18 {:.0} {:.0})", x, y)} />
-                });
+                let is_selected_note = on_note.is_some() && bar_idx == selected_bar && pitched_idx == selected_note;
+                let fill = if is_selected_note {
+                    "#e8a33d"
+                } else if filled {
+                    "#2a2118"
+                } else {
+                    "#fffaf0"
+                };
+                // placed chord-change label above this note
+                if let Some((_, label)) = placement_labels.iter().find(|(n, _)| *n == pitched_idx) {
+                    elements.push(html! {
+                        <text x={format!("{:.0}", x)} y="16" font-size="12" font-weight="bold" fill="#9a5b00" text-anchor="middle">{label.clone()}</text>
+                    });
+                    elements.push(html! {
+                        <line x1={format!("{:.0}", x)} y1="20" x2={format!("{:.0}", x)} y2="30" stroke="#9a5b00" stroke-width="1.5" />
+                    });
+                }
+                if let Some(cb) = on_note {
+                    let cb = cb.clone();
+                    let payload = (bar_idx, pitched_idx);
+                    elements.push(html! {
+                        <ellipse cx={format!("{:.0}", x)} cy={format!("{:.0}", y)} rx="8" ry="6"
+                                 fill={fill} stroke="#2a2118" stroke-width="1.5" style="cursor:pointer"
+                                 transform={format!("rotate(-18 {:.0} {:.0})", x, y)}
+                                 onclick={Callback::from(move |_| cb.emit(payload))} />
+                    });
+                } else {
+                    elements.push(html! {
+                        <ellipse cx={format!("{:.0}", x)} cy={format!("{:.0}", y)} rx="7" ry="5"
+                                 fill={fill} stroke="#2a2118" stroke-width="1.5"
+                                 transform={format!("rotate(-18 {:.0} {:.0})", x, y)} />
+                    });
+                }
                 // lyric syllable/word matched to this note of the bar
                 if let Some(unit) = lyric_units.get(pitched_idx) {
                     if !unit.is_empty() {
@@ -166,7 +206,9 @@ pub fn notation_view(
     song: &Song,
     on_chord: &Callback<String>,
     selected_bar: usize,
+    selected_note: usize,
     on_select: &Callback<usize>,
+    on_select_note: &Callback<(usize, usize)>,
 ) -> Html {
     html! {
         <div class="bar-grid">
@@ -179,7 +221,7 @@ pub fn notation_view(
                 html! {
                 <div class={if i == selected_bar {"bar-card selected"} else {"bar-card"}} id={format!("bar-{}", i)}>
                     <div>{chord_button(&bar.chord, on_chord)}{bar_select_button(i, selected_bar, on_select)}</div>
-                    {staff_svg(bar)}
+                    {staff_svg(bar, i, selected_bar, selected_note, Some(on_select_note))}
                     {if lyric_under_notes { Html::default() } else {
                         html! {
                         <div class={if bar.lyrics.is_empty() {"bar-lyric dim"} else {"bar-lyric"}}>
@@ -214,10 +256,20 @@ pub fn lyrics_view(
                         .collect::<Vec<_>>()
                         .join(" ");
                     let text = if !bar.lyrics.is_empty() { bar.lyrics.clone() } else if !fallback.is_empty() { fallback } else { "\u{00a0}".to_string() };
+                    let changes_text = bar
+                        .effective_placements()
+                        .iter()
+                        .filter(|p| p.note_index > 0)
+                        .map(|p| format!("{} @note {}", p.chord, p.note_index + 1))
+                        .collect::<Vec<_>>()
+                        .join("  \u{00b7}  ");
                     html! {
                         <div class={if i == selected_bar {"lyric-bar selected"} else {"lyric-bar"}} id={format!("bar-{}", i)}>
                             {bar_select_button(i, selected_bar, on_select)}
                             {chord_button(&bar.chord, on_chord)}
+                            {if changes_text.is_empty() { Html::default() } else {
+                                html! { <div class="chord-changes">{changes_text}</div> }
+                            }}
                             <div class="ltxt">{text}</div>
                         </div>
                     }
@@ -291,9 +343,17 @@ pub fn tab_view(
                         None => String::new(),
                     }
                 } else { String::new() };
+                let placements_note = {
+                    let ps = bar.effective_placements();
+                    if ps.len() > 1 {
+                        format!(" \u{00b7} changes: {}", ps.iter().filter(|p| p.note_index > 0)
+                            .map(|p| format!("{}@note{}", p.chord, p.note_index + 1))
+                            .collect::<Vec<_>>().join(", "))
+                    } else { String::new() }
+                };
                 html! {
                     <div class={if i == selected_bar {"tab-block selected"} else {"tab-block"}} id={format!("bar-{}", i)} style="margin-bottom:18px">
-                        <div>{chord_button(&bar.chord, on_chord)}{bar_select_button(i, selected_bar, on_select)}<span class="bar-num">{shape_note}</span></div>
+                        <div>{chord_button(&bar.chord, on_chord)}{bar_select_button(i, selected_bar, on_select)}<span class="bar-num">{format!("{}{}", shape_note, placements_note)}</span></div>
                         <pre class="tabview">{tab_bar_text(bar, inst, capo)}</pre>
                         {if bar.lyrics.trim().is_empty() { Html::default() } else {
                             html! { <div class="bar-lyric" style="color:#5a4632">{bar.lyrics.clone()}</div> }
@@ -301,6 +361,100 @@ pub fn tab_view(
                     </div>
                 }
             }).collect::<Html>()}
+        </div>
+    }
+}
+
+/* ---------------- play-along (sync chord view) ---------------- */
+
+pub struct PlayAlongInfo {
+    pub current_chord: String,
+    pub current_bar: usize,
+    pub current_note: usize,
+    pub next: Option<(String, usize, usize)>, // (chord, bar, note_index)
+    pub playing: bool,
+    pub counting_in: bool,
+    pub bar_fraction: f32,
+}
+
+pub fn play_along_view(
+    song: &Song,
+    inst: &Instrument,
+    capo: i32,
+    info: &PlayAlongInfo,
+    on_chord: &Callback<String>,
+    on_select_note: &Callback<(usize, usize)>,
+    on_select_placement: &Callback<(usize, usize)>,
+) -> Html {
+    if song.bars.is_empty() || info.current_chord.trim().is_empty() {
+        return html! {
+            <div class="empty">{"No chords yet \u{2014} add a chord to a bar in the Editor (or place one on a note in Notation view), then press play."}</div>
+        };
+    }
+    let cur_bar_idx = info.current_bar.min(song.bars.len() - 1);
+    let bar = &song.bars[cur_bar_idx];
+    let label = if info.counting_in {
+        "COUNT-IN \u{2014} FIRST CHORD"
+    } else if info.playing {
+        "NOW PLAYING"
+    } else {
+        "SELECTED \u{2014} PRESS PLAY IN THE TRANSPORT BAR"
+    };
+    let next_html = match &info.next {
+        Some((chord, nb, nn)) => html! {
+            <div>
+                <div class="now-label">{"NEXT CHORD"}</div>
+                <div class="next-chord-name">{chord.clone()}</div>
+                <div class="now-sub">{format!("bar {} \u{00b7} note {}", nb + 1, nn + 1)}</div>
+                <div class="next-chord-box">{chord_box(inst, chord, capo, on_chord)}</div>
+            </div>
+        },
+        None => html! {
+            <div>
+                <div class="now-label">{"NEXT CHORD"}</div>
+                <div class="next-chord-name">{"\u{2014}"}</div>
+                <div class="now-sub">{"last chord of the song"}</div>
+            </div>
+        },
+    };
+    let lyric_text = if !bar.lyrics.trim().is_empty() {
+        bar.lyrics.clone()
+    } else {
+        bar.notes().iter().map(|n| n.name.clone()).filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" ")
+    };
+    html! {
+        <div class="playalong">
+            <div class="now-panel">
+                <div class="now-label">{label}</div>
+                <div class="now-chord-name">{info.current_chord.clone()}</div>
+                <div class="now-sub">{format!("bar {} \u{00b7} note {} \u{00b7} {}", cur_bar_idx + 1, info.current_note + 1, inst.name)}</div>
+                <div class="bar-progress"><div class="bar-progress-fill" style={format!("width:{:.1}%", (info.bar_fraction * 100.0).clamp(0.0, 100.0))}></div></div>
+                <div class="big-chord">{chord_box(inst, &info.current_chord, capo, on_chord)}</div>
+            </div>
+            <div class="next-panel">{next_html}</div>
+            <div class="pa-context">
+                <div class="now-label">{"THIS BAR"}</div>
+                {staff_svg(bar, cur_bar_idx, cur_bar_idx, info.current_note, Some(on_select_note))}
+                <div class="bar-lyric">{lyric_text}</div>
+                <p class="hint-dark">{"The big chord changes exactly when the note it is placed on sounds. Click a note here (or in Notation view) to select it, then use \u{201c}Place chord\u{201d} to anchor a chord to that note."}</p>
+                <div class="now-label" style="margin-top:12px">{"CHORD PROGRESSION \u{2014} CLICK TO JUMP"}</div>
+                <div class="chord-timeline">
+                    {song.all_placements().iter().map(|(b, p)| {
+                        let is_cur = *b == info.current_bar && p.note_index == info.current_note;
+                        let cb = on_select_placement.clone();
+                        let payload = (*b, p.note_index);
+                        let text = if p.note_index > 0 {
+                            format!("{} \u{00b7} bar {} \u{00b7} note {}", p.chord, b + 1, p.note_index + 1)
+                        } else {
+                            format!("{} \u{00b7} bar {}", p.chord, b + 1)
+                        };
+                        html! {
+                            <button type="button" class={if is_cur {"tl-chip current"} else {"tl-chip"}}
+                                    onclick={Callback::from(move |_| cb.emit(payload))}>{text}</button>
+                        }
+                    }).collect::<Html>()}
+                </div>
+            </div>
         </div>
     }
 }

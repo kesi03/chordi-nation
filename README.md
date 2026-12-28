@@ -19,16 +19,18 @@ The same app runs in two ways:
 ## Features
 
 - **Songbooks & songs** — create, name, duplicate and delete songbooks and songs; a starter progression (I–vi–IV–V) is generated in your key.
-- **Four views of every song**
-  - *Notation* — treble staff per bar (SVG), with the bar's lyric syllables printed **under the melody notes they belong to** (separate syllables with `|`, e.g. `Morn-|ing light|is|break-ing`).
+- **Five views of every song**
+  - *Notation* — treble staff per bar (SVG), with the bar's lyric syllables printed **under the melody notes they belong to** (separate syllables with `|`, e.g. `Morn-|ing light|is|break-ing`). Notes are clickable to select them for chord placement; placed chord changes are labelled above their note.
   - *Lyrics & Chords* — chord highlighted above the lyric of the same bar, line by line.
   - *Tablature* — tab for the selected instrument, generated from the melody assigned to strings/freets, headed by the bar's chord fingering, with the bar's lyric underneath.
   - *Chord Diagrams* — fingering boxes for every chord used in the song; click a chord anywhere to hear it strummed.
+  - *Play Along* — a big "now playing" chord diagram that changes exactly when its chord sounds during practice playback, with the next chord previewed beside it, the current bar's staff/lyrics, and a clickable progression timeline (click any chord to jump to it).
 - **Instruments** — 6-string guitar, ukulele, mandolin, **5-string banjo** (open-G), bass guitar and violin. Well-known open shapes are used where they exist; any other chord (Fmaj7, D#m7b5, C/E…) gets a searched, playable fingering. A per-song **capo** transposes diagram shapes correctly.
 - **Play along**
   - Load a **WAV / MP3 / FLAC / OGG** backing track and play it in the built-in player.
   - Load a **MIDI file** — its notes are played back with computer instruments, scaled to the song's BPM.
   - **Metronome** with the song's BPM and time signature (e.g. 3/4, 6/8), visual beat dots, accented downbeat, and optional sync to the backing track.
+  - **Chords on the correct note** — a bar can carry extra chord changes anchored to individual melody notes: click a note in Notation/Play Along view and use "Place chord", or add a chord change under the bar in the Editor. Placed chords sound exactly on their note (e.g. beat 3 of the bar) and show as markers above the staff note, in the tab header, and under the lyric in Lyrics & Chords. Old songbook files without placements still load.
   - **Transport bar & practice playback** — press play and the song itself plays: chord strums per bar plus the melody (or chords-only / melody-only), preceded by an optional one-bar count-in. The current bar is highlighted and scrolled into view as it plays. Prev/next-bar buttons jump around (restarting playback there), pause resumes from the bar it stopped on, practice tempo scales 50–100%, and you can loop the whole song or a single selected bar (click any bar number to select it).
 - **MIDI keyboard → chord** — plug in a keyboard (Web MIDI), play a chord, and the app names it (e.g. `Am`, `G/B`), shows its fingering for the selected instrument, lets you hear it, and can **insert it as a new bar**. An on-screen piano does the same job without hardware.
 - **Save / load documents** — export a songbook (or a single song) as a `.songbook.json` file and import it again later; everything also autosaves to browser/app storage.

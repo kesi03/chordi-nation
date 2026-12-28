@@ -666,6 +666,14 @@ pub fn transpose_melody(text: &str, semitones: i32) -> String {
 
 /* ================= documents ================= */
 
+/// A chord anchored to a specific melody note inside a bar.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct ChordPlacement {
+    pub chord: String,
+    /// 0-based index over the bar's *pitched* melody notes (rests don't count).
+    pub note_index: usize,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct Bar {
     #[serde(default)]
@@ -674,14 +682,66 @@ pub struct Bar {
     pub lyrics: String,
     #[serde(default)]
     pub melody: String,
+    /// Extra chord changes inside the bar (the bar chord itself sounds from note 0).
+    #[serde(default)]
+    pub chord_changes: Vec<ChordPlacement>,
 }
 
 impl Bar {
     pub fn new(chord: &str, lyrics: &str, melody: &str) -> Self {
-        Self { chord: chord.into(), lyrics: lyrics.into(), melody: melody.into() }
+        Self { chord: chord.into(), lyrics: lyrics.into(), melody: melody.into(), chord_changes: Vec::new() }
     }
     pub fn notes(&self) -> Vec<MelodyNote> {
         parse_melody(&self.melody)
+    }
+    pub fn pitched_count(&self) -> usize {
+        self.notes().iter().filter(|n| n.midi.is_some()).count()
+    }
+    /// All chords that sound in this bar, in order: the bar chord at note 0 plus
+    /// any placed chord changes. A placement on note 0 overrides the bar chord.
+    pub fn effective_placements(&self) -> Vec<ChordPlacement> {
+        let mut out: Vec<ChordPlacement> = Vec::new();
+        let push = |out: &mut Vec<ChordPlacement>, p: ChordPlacement| {
+            if p.chord.trim().is_empty() {
+                return;
+            }
+            if let Some(existing) = out.iter_mut().find(|x| x.note_index == p.note_index) {
+                *existing = p;
+            } else {
+                out.push(p);
+            }
+        };
+        if !self.chord.trim().is_empty() {
+            push(&mut out, ChordPlacement { chord: self.chord.clone(), note_index: 0 });
+        }
+        for p in &self.chord_changes {
+            push(&mut out, p.clone());
+        }
+        out.sort_by_key(|p| p.note_index);
+        out
+    }
+    /// Quarter-note offset (from bar start) at which the k-th pitched note sounds.
+    pub fn pitched_note_offset(&self, pitched_index: usize) -> Option<f32> {
+        let mut pitched_seen = 0usize;
+        let mut cum: f32 = 0.0;
+        for note in self.notes() {
+            if note.midi.is_some() {
+                if pitched_seen == pitched_index {
+                    return Some(cum);
+                }
+                pitched_seen += 1;
+            }
+            cum += note.beats;
+        }
+        None
+    }
+    /// The chord sounding at a given pitched-note position (last placement at or before it).
+    pub fn chord_at_note(&self, pitched_index: usize) -> Option<ChordPlacement> {
+        self.effective_placements()
+            .into_iter()
+            .filter(|p| p.note_index <= pitched_index)
+            .last()
+            .or_else(|| self.effective_placements().into_iter().next())
     }
 }
 
@@ -735,9 +795,22 @@ impl Song {
     pub fn used_chords(&self) -> Vec<String> {
         let mut out: Vec<String> = Vec::new();
         for bar in &self.bars {
-            let c = bar.chord.trim();
-            if !c.is_empty() && !out.iter().any(|x| x == c) {
-                out.push(c.to_string());
+            for p in bar.effective_placements() {
+                let c = p.chord.trim();
+                if !c.is_empty() && !out.iter().any(|x| x == c) {
+                    out.push(c.to_string());
+                }
+            }
+        }
+        out
+    }
+
+    /// Every chord placement in the song: (bar index, placement), in playing order.
+    pub fn all_placements(&self) -> Vec<(usize, ChordPlacement)> {
+        let mut out = Vec::new();
+        for (i, bar) in self.bars.iter().enumerate() {
+            for p in bar.effective_placements() {
+                out.push((i, p));
             }
         }
         out
@@ -871,6 +944,9 @@ pub struct SongSchedule {
     pub events: Vec<SongEvent>,
     /// (time secs, accent) metronome clicks for the count-in bar.
     pub clicks: Vec<(f32, bool)>,
+    /// (time secs, chord name, bar index, pitched-note index) — when each chord
+    /// starts sounding, for the follow-along chord view. Recorded in every mode.
+    pub chord_events: Vec<(f32, String, usize, usize)>,
     /// (absolute bar index, start secs excluding count-in) for follow-along highlight.
     pub bar_starts: Vec<(usize, f32)>,
     pub bar_count: usize,
@@ -921,6 +997,7 @@ pub fn build_song_schedule(
     };
 
     let mut events = Vec::new();
+    let mut chord_events: Vec<(f32, String, usize, usize)> = Vec::new();
     let mut bar_starts = Vec::new();
     if bar_count > 0 {
         for idx in start..=end {
@@ -929,31 +1006,53 @@ pub fn build_song_schedule(
             bar_starts.push((idx, rel));
             let base = count_in_secs + rel;
 
-            if mode != PlayMode::MelodyOnly && !bar.chord.trim().is_empty() {
+            // Chords sounding in this bar, each anchored to its note.
+            let placements = bar.effective_placements();
+            let bar_quarters = bar_dur / sec_per_quarter;
+            for (pi, p) in placements.iter().enumerate() {
+                let Some(off_q) = bar.pitched_note_offset(p.note_index) else { continue };
+                let t = base + off_q * sec_per_quarter;
                 let mut notes: Vec<u8> = Vec::new();
-                if let Some((f, _shape)) = fingering_with_capo(inst, &bar.chord, capo) {
+                if let Some((f, _shape)) = fingering_with_capo(inst, &p.chord, capo) {
                     notes = fingering_midi_notes(inst, &f.frets, capo);
                 }
                 if notes.is_empty() {
-                    if let Some(p) = parse_chord(&bar.chord) {
-                        for iv in &p.intervals {
-                            notes.push((48 + p.root_pc + iv) as u8);
+                    if let Some(parsed) = parse_chord(&p.chord) {
+                        for iv in &parsed.intervals {
+                            notes.push((48 + parsed.root_pc + iv) as u8);
                         }
                     }
                 }
-                let chord_dur = (bar_dur * 0.5).min(1.8).max(0.15);
-                // strum on the beat, then a softer repeat halfway through the bar
-                let strums: [(f32, f32); 2] = [(0.0, 0.30), (bar_dur / 2.0, 0.18)];
-                for (offset, vel) in strums {
-                    if offset > 0.0 && bar_dur <= 0.8 {
-                        continue;
-                    }
+                if notes.is_empty() {
+                    continue;
+                }
+                chord_events.push((t, p.chord.clone(), idx, p.note_index));
+                if mode == PlayMode::MelodyOnly {
+                    continue;
+                }
+                let next_off = placements
+                    .get(pi + 1)
+                    .and_then(|np| bar.pitched_note_offset(np.note_index))
+                    .unwrap_or(bar_quarters);
+                let span_secs = ((next_off - off_q) * sec_per_quarter).max(0.1);
+                let chord_dur = (span_secs * 0.9).min(1.8).max(0.12);
+                for (i, m) in notes.iter().enumerate() {
+                    events.push(SongEvent {
+                        time: t + i as f32 * 0.045,
+                        midi: *m,
+                        dur: chord_dur,
+                        velocity: 0.30,
+                        is_melody: false,
+                    });
+                }
+                // Single-chord bars get a softer repeat halfway through as before.
+                if placements.len() == 1 && p.note_index == 0 && bar_dur > 0.8 {
                     for (i, m) in notes.iter().enumerate() {
                         events.push(SongEvent {
-                            time: base + offset + i as f32 * 0.045,
+                            time: base + bar_dur / 2.0 + i as f32 * 0.045,
                             midi: *m,
                             dur: chord_dur,
-                            velocity: vel,
+                            velocity: 0.18,
                             is_melody: false,
                         });
                     }
@@ -983,6 +1082,7 @@ pub fn build_song_schedule(
     SongSchedule {
         events,
         clicks,
+        chord_events,
         bar_starts,
         bar_count,
         bar_dur,
@@ -1454,6 +1554,51 @@ mod tests {
         let one = build_song_schedule(&song, "guitar", 0, PlayMode::Both, 1.0, false, 3, true);
         assert_eq!(one.bar_starts, vec![(3, 0.0)]);
         assert!((one.total_secs - bar_dur).abs() < 0.001);
+    }
+
+    #[test]
+    fn chord_placements_on_notes() {
+        // Bar with a mid-bar chord change anchored to the 3rd pitched note.
+        let mut bar = Bar::new("C", "la la la la", "C4 E4 G4 A4");
+        bar.chord_changes.push(ChordPlacement { chord: "G".into(), note_index: 2 });
+        let placements = bar.effective_placements();
+        assert_eq!(placements.len(), 2);
+        assert_eq!(placements[0].chord, "C");
+        assert_eq!(placements[1].chord, "G");
+        assert_eq!(placements[1].note_index, 2);
+        // sounding chord at each note
+        assert_eq!(bar.chord_at_note(0).unwrap().chord, "C");
+        assert_eq!(bar.chord_at_note(1).unwrap().chord, "C");
+        assert_eq!(bar.chord_at_note(2).unwrap().chord, "G");
+        assert_eq!(bar.chord_at_note(3).unwrap().chord, "G");
+        // a placement on note 0 overrides the bar chord
+        bar.chord_changes.push(ChordPlacement { chord: "Am".into(), note_index: 0 });
+        assert_eq!(bar.effective_placements()[0].chord, "Am");
+
+        // Schedule: G chord event lands exactly on the 3rd note (2 quarters in)
+        // at 120 bpm (0.5s per quarter), no count-in.
+        let mut song = Song::new("Placed");
+        song.bpm = 120;
+        let mut b = Bar::new("C", "", "C4 E4 G4 A4");
+        b.chord_changes.push(ChordPlacement { chord: "G".into(), note_index: 2 });
+        song.bars.push(b);
+        let sched = build_song_schedule(&song, "guitar", 0, PlayMode::Both, 1.0, false, 0, false);
+        assert_eq!(sched.chord_events.len(), 2);
+        assert_eq!(sched.chord_events[0].1, "C");
+        assert_eq!(sched.chord_events[1].1, "G");
+        assert!((sched.chord_events[1].0 - 1.0).abs() < 0.001, "G at {}", sched.chord_events[1].0);
+        assert_eq!(sched.chord_events[1].3, 2);
+        // used_chords includes placed chords
+        assert_eq!(song.used_chords(), vec!["C".to_string(), "G".to_string()]);
+        assert_eq!(song.all_placements().len(), 2);
+    }
+
+    #[test]
+    fn old_json_without_chord_changes_loads() {
+        let json = r#"{"title":"Old Song","artist":"","key":"C","bpm":100,"time_sig_num":4,"time_sig_den":4,"capo":0,"bars":[{"chord":"Am","lyrics":"hi","melody":"A4"}]}"#;
+        let song: Song = serde_json::from_str(json).unwrap();
+        assert_eq!(song.bars[0].effective_placements().len(), 1);
+        assert!(song.bars[0].chord_changes.is_empty());
     }
 
     #[test]

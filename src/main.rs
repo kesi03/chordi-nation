@@ -24,6 +24,7 @@ enum View {
     Lyrics,
     Tabs,
     Chords,
+    PlayAlong,
     Editor,
 }
 
@@ -87,6 +88,16 @@ enum Msg {
     SetLoopAll(bool),
     SetLoopBar(bool),
     PlaybackTick,
+    // chord placement on notes
+    SelectNote(usize, usize), // (bar, pitched note index)
+    SelectPlacement(usize, usize),
+    SetPlaceChordText(String),
+    PlaceChordAtSelected,
+    RemoveChordAtSelected,
+    AddPlacement(usize),
+    PlacementChord(usize, usize, String),
+    PlacementNote(usize, usize, String),
+    DeletePlacement(usize, usize),
 }
 
 struct App {
@@ -117,6 +128,8 @@ struct App {
     loop_all: bool,
     loop_bar: bool,
     song_poll_id: Option<i32>,
+    selected_note: usize,
+    place_chord_text: String,
 }
 
 /* ---------- small DOM helpers ---------- */
@@ -276,6 +289,8 @@ impl App {
         self.song_idx = self.song_idx.min(self.book().songs.len() - 1);
         let bar_len = self.song().bars.len();
         self.selected_bar = if bar_len == 0 { 0 } else { self.selected_bar.min(bar_len - 1) };
+        let pitched_len = self.song().bars.get(self.selected_bar).map(|b| b.pitched_count()).unwrap_or(0);
+        self.selected_note = if pitched_len == 0 { 0 } else { self.selected_note.min(pitched_len - 1) };
         if self.instrument_idx >= INSTRUMENTS.len() {
             self.instrument_idx = 0;
         }
@@ -289,6 +304,73 @@ impl App {
             }
         }
     }
+    fn play_along_info(&self) -> views::PlayAlongInfo {
+        let song = self.song();
+        if self.song_playing {
+            if let Some(now) = audio::now_chord() {
+                let info = views::PlayAlongInfo {
+                    current_chord: now.chord,
+                    current_bar: now.bar,
+                    current_note: now.note_index,
+                    next: now.next,
+                    playing: true,
+                    counting_in: now.counting_in,
+                    bar_fraction: now.bar_fraction,
+                };
+                return info;
+            }
+        }
+        // Stopped: show the chord sounding at the selected bar/note.
+        let bar_idx = self.selected_bar;
+        let Some(bar) = song.bars.get(bar_idx) else {
+            return views::PlayAlongInfo {
+                current_chord: String::new(),
+                current_bar: 0,
+                current_note: 0,
+                next: None,
+                playing: false,
+                counting_in: false,
+                bar_fraction: 0.0,
+            };
+        };
+        let cur = bar.chord_at_note(self.selected_note);
+        let all = song.all_placements();
+        let pos = cur.as_ref().and_then(|c| {
+            all.iter().position(|(b, p)| *b == bar_idx && p.note_index == c.note_index && p.chord == c.chord)
+        });
+        let next = pos.and_then(|i| all.get(i + 1)).map(|(b, p)| (p.chord.clone(), *b, p.note_index));
+        views::PlayAlongInfo {
+            current_chord: cur.map(|c| c.chord).unwrap_or_default(),
+            current_bar: bar_idx,
+            current_note: self.selected_note,
+            next,
+            playing: false,
+            counting_in: false,
+            bar_fraction: 0.0,
+        }
+    }
+
+    fn place_bar(&self, ctx: &Context<Self>) -> Html {
+        let link = ctx.link();
+        let cur = self
+            .song()
+            .bars
+            .get(self.selected_bar)
+            .and_then(|b| b.chord_at_note(self.selected_note));
+        let cur_text = cur.map(|c| c.chord).unwrap_or_else(|| "\u{2014}".to_string());
+        html! {
+            <div class="place-bar no-print">
+                <b>{"Place chord:"}</b>
+                <input placeholder="e.g. G7" value={self.place_chord_text.clone()}
+                       oninput={link.callback(|e: InputEvent| Msg::SetPlaceChordText(input_value(&e)))} />
+                <span class="sel">{format!("on bar {}, note {} (now: {})", self.selected_bar + 1, self.selected_note + 1, cur_text)}</span>
+                <button type="button" class="btn primary small" onclick={link.callback(|_| Msg::PlaceChordAtSelected)}>{"Place chord on selected note"}</button>
+                <button type="button" class="btn small danger" onclick={link.callback(|_| Msg::RemoveChordAtSelected)}>{"Remove chord at note"}</button>
+                <span style="font-size:12px;color:#7a6a52">{"Click a note on the staff to select it \u{2014} the chord then sounds from that note onward, in time."}</span>
+            </div>
+        }
+    }
+
     fn detected_chord(&self) -> Option<String> {
         detect_chord(&self.active_notes)
     }
@@ -328,7 +410,7 @@ impl App {
         if let Some(w) = web_sys::window() {
             if let Ok(id) = w.set_interval_with_callback_and_timeout_and_arguments_0(
                 closure.as_ref().unchecked_ref(),
-                400,
+                150,
             ) {
                 closure.forget();
                 self.song_poll_id = Some(id);
@@ -419,6 +501,8 @@ impl Component for App {
             loop_all: false,
             loop_bar: false,
             song_poll_id: None,
+            selected_note: 0,
+            place_chord_text: String::new(),
         };
         app.clamp();
         app
@@ -551,6 +635,10 @@ impl Component for App {
                     self.stop_playback();
                 }
                 if let Some(b) = self.books[self.book_idx].songs[self.song_idx].bars.get_mut(i) {
+                    // keep a note-0 placement (if any) in sync with the bar chord field
+                    if let Some(p0) = b.chord_changes.iter_mut().find(|p| p.note_index == 0) {
+                        p0.chord = s.clone();
+                    }
                     b.chord = s;
                 }
             }
@@ -792,6 +880,137 @@ impl Component for App {
                     self.notice = format!("Playing chord {}.", name);
                 }
             }
+            Msg::SelectNote(bar_idx, note_idx) => {
+                self.selected_bar = bar_idx;
+                self.selected_note = note_idx;
+                self.paused_bar = None;
+                self.clamp();
+                if !self.song_playing {
+                    self.notice = format!(
+                        "Note {} of bar {} selected. Type a chord above and press \u{201c}Place chord\u{201d}.",
+                        self.selected_note + 1,
+                        self.selected_bar + 1
+                    );
+                }
+            }
+            Msg::SelectPlacement(bar_idx, note_idx) => {
+                self.selected_bar = bar_idx;
+                self.selected_note = note_idx;
+                self.paused_bar = None;
+                self.clamp();
+                if let Some(p) = self.song().bars.get(self.selected_bar).and_then(|b| b.chord_at_note(self.selected_note)) {
+                    if !self.song_playing {
+                        let inst = INSTRUMENTS[self.instrument_idx].id;
+                        let capo = self.song().capo as i32;
+                        audio::play_chord_on(inst, &p.chord, capo);
+                    }
+                    self.notice = format!("{} \u{2014} bar {}, note {}.", p.chord, self.selected_bar + 1, self.selected_note + 1);
+                }
+            }
+            Msg::SetPlaceChordText(s) => self.place_chord_text = s,
+            Msg::PlaceChordAtSelected => {
+                let text = self.place_chord_text.trim().to_string();
+                if parse_chord(&text).is_none() {
+                    self.notice = format!("\u{201c}{}\u{201d} isn't a recognised chord \u{2014} try e.g. G, Am, Cmaj7, F#m7b5.", text);
+                } else if self.song().bars.get(self.selected_bar).map(|b| b.pitched_count()).unwrap_or(0) == 0 {
+                    self.notice = "This bar has no melody notes yet \u{2014} add notes in the Editor first, then place the chord.".into();
+                } else {
+                    if self.song_playing {
+                        self.stop_playback();
+                    }
+                    let note = self.selected_note;
+                    let bar_idx = self.selected_bar;
+                    let offset = {
+                        let bar = &mut self.books[self.book_idx].songs[self.song_idx].bars[bar_idx];
+                        if note == 0 {
+                            bar.chord = text.clone();
+                            bar.chord_changes.retain(|p| p.note_index != 0);
+                        } else if let Some(p) = bar.chord_changes.iter_mut().find(|p| p.note_index == note) {
+                            p.chord = text.clone();
+                        } else {
+                            bar.chord_changes.push(ChordPlacement { chord: text.clone(), note_index: note });
+                            bar.chord_changes.sort_by_key(|p| p.note_index);
+                        }
+                        bar.pitched_note_offset(note)
+                    };
+                    self.notice = match offset {
+                        Some(q) => format!("Placed {} on note {} of bar {} \u{2014} it sounds beat {} into the bar.", text, note + 1, bar_idx + 1, q + 1.0),
+                        None => format!("Placed {} on note {} of bar {}.", text, note + 1, bar_idx + 1),
+                    };
+                }
+            }
+            Msg::RemoveChordAtSelected => {
+                if self.song_playing {
+                    self.stop_playback();
+                }
+                let note = self.selected_note;
+                let bar_idx = self.selected_bar;
+                if let Some(bar) = self.books[self.book_idx].songs[self.song_idx].bars.get_mut(bar_idx) {
+                    if note == 0 {
+                        bar.chord = String::new();
+                    }
+                    bar.chord_changes.retain(|p| p.note_index != note);
+                }
+                self.notice = format!("Removed the chord placed on note {} of bar {}.", note + 1, bar_idx + 1);
+            }
+            Msg::AddPlacement(bar_idx) => {
+                if self.song_playing {
+                    self.stop_playback();
+                }
+                let song = &mut self.books[self.book_idx].songs[self.song_idx];
+                if let Some(bar) = song.bars.get_mut(bar_idx) {
+                    let note = if bar.pitched_count() > 1 { 1 } else { 0 };
+                    if bar.chord_changes.iter().any(|p| p.note_index == note) {
+                        self.notice = format!("Bar {} already has a chord change on note {}.", bar_idx + 1, note + 1);
+                    } else {
+                        let chord = bar
+                            .chord_at_note(note)
+                            .map(|p| p.chord)
+                            .filter(|c| !c.trim().is_empty())
+                            .unwrap_or_else(|| "C".to_string());
+                        bar.chord_changes.push(ChordPlacement { chord, note_index: note });
+                        bar.chord_changes.sort_by_key(|p| p.note_index);
+                        self.notice = format!("Added a chord change on note {} of bar {}. Set its chord and note below.", note + 1, bar_idx + 1);
+                    }
+                }
+            }
+            Msg::PlacementChord(bar_idx, pos, s) => {
+                if self.song_playing {
+                    self.stop_playback();
+                }
+                if let Some(bar) = self.books[self.book_idx].songs[self.song_idx].bars.get_mut(bar_idx) {
+                    if let Some(p) = bar.chord_changes.get_mut(pos) {
+                        p.chord = s.clone();
+                        if p.note_index == 0 {
+                            bar.chord = s;
+                        }
+                    }
+                }
+            }
+            Msg::PlacementNote(bar_idx, pos, s) => {
+                if self.song_playing {
+                    self.stop_playback();
+                }
+                // editor shows 1-based note numbers
+                let note = s.trim().parse::<usize>().map(|v| v.saturating_sub(1)).unwrap_or(0);
+                if let Some(bar) = self.books[self.book_idx].songs[self.song_idx].bars.get_mut(bar_idx) {
+                    if let Some(p) = bar.chord_changes.get_mut(pos) {
+                        p.note_index = note;
+                    }
+                    bar.chord_changes.sort_by_key(|p| p.note_index);
+                }
+                self.clamp();
+            }
+            Msg::DeletePlacement(bar_idx, pos) => {
+                if self.song_playing {
+                    self.stop_playback();
+                }
+                if let Some(bar) = self.books[self.book_idx].songs[self.song_idx].bars.get_mut(bar_idx) {
+                    if pos < bar.chord_changes.len() {
+                        bar.chord_changes.remove(pos);
+                    }
+                }
+            }
             Msg::PlayPauseSong => {
                 if self.song_playing {
                     // pause: remember the bar that is sounding, resume there
@@ -821,6 +1040,7 @@ impl Component for App {
             Msg::SelectBar(i) => {
                 let bar_len = self.song().bars.len();
                 self.selected_bar = if bar_len == 0 { 0 } else { i.min(bar_len - 1) };
+                self.selected_note = 0;
                 self.paused_bar = None;
                 if !self.song_playing {
                     self.notice = format!("Bar {} selected \u{2014} press play in the transport bar to practise from there.", self.selected_bar + 1);
@@ -913,6 +1133,11 @@ impl Component for App {
         let play_cb: Callback<String> = link.callback(|name: String| Msg::PlayChord(name));
         let piano_cb: Callback<u8> = link.callback(|m: u8| Msg::PianoToggle(m));
         let select_bar_cb: Callback<usize> = link.callback(|i: usize| Msg::SelectBar(i));
+        let select_note_cb: Callback<(usize, usize)> =
+            link.callback(|(b, n): (usize, usize)| Msg::SelectNote(b, n));
+        let select_placement_cb: Callback<(usize, usize)> =
+            link.callback(|(b, n): (usize, usize)| Msg::SelectPlacement(b, n));
+        let pa_info = self.play_along_info();
         let progress = if self.song_playing { audio::playback_progress() } else { None };
         let pos_bar = progress.map(|(b, _)| b).unwrap_or(self.selected_bar);
         let pos_frac = progress.map(|(_, f)| f).unwrap_or(0.0);
@@ -923,14 +1148,16 @@ impl Component for App {
             (View::Lyrics, "Lyrics & Chords"),
             (View::Tabs, "Tablature"),
             (View::Chords, "Chord Diagrams"),
+            (View::PlayAlong, "Play Along"),
             (View::Editor, "Editor"),
         ];
 
         let body = match self.view {
-            View::Notation => views::notation_view(song, &play_cb, self.selected_bar, &select_bar_cb),
+            View::Notation => views::notation_view(song, &play_cb, self.selected_bar, self.selected_note, &select_bar_cb, &select_note_cb),
             View::Lyrics => views::lyrics_view(song, &play_cb, self.selected_bar, &select_bar_cb),
             View::Tabs => views::tab_view(song, inst, capo, &play_cb, self.selected_bar, &select_bar_cb),
             View::Chords => views::chord_diagrams_view(song, inst, capo, &play_cb),
+            View::PlayAlong => views::play_along_view(song, inst, capo, &pa_info, &play_cb, &select_note_cb, &select_placement_cb),
             View::Editor => self.editor_view(ctx),
         };
 
@@ -1169,6 +1396,7 @@ impl Component for App {
                                             inst.name, song.bars.len(),
                                             if song.capo > 0 { format!(" \u{00b7} capo {}", song.capo) } else { String::new() })}
                                     </div>
+                                    {if matches!(self.view, View::Notation | View::PlayAlong) { self.place_bar(ctx) } else { Html::default() }}
                                     {body}
                                 </div>
                             },
@@ -1181,6 +1409,36 @@ impl Component for App {
 }
 
 impl App {
+    fn placements_editor(&self, ctx: &Context<Self>, bar_idx: usize, bar: &Bar) -> Html {
+        let link = ctx.link();
+        let mut rows: Vec<Html> = Vec::new();
+        for (pos, p) in bar.chord_changes.iter().enumerate() {
+            let beat_note = bar
+                .pitched_note_offset(p.note_index)
+                .map(|q| format!("(beat {:.1})", q + 1.0))
+                .unwrap_or_default();
+            let ch = p.chord.clone();
+            rows.push(html! {
+                <div class="row" style="font-size:13px;margin-bottom:5px">
+                    <span>{"changes to"}</span>
+                    <input class="inp" style="width:92px" value={p.chord.clone()}
+                           oninput={link.callback(move |e: InputEvent| Msg::PlacementChord(bar_idx, pos, input_value(&e)))} />
+                    <button type="button" class="btn small" title="Play this chord" onclick={link.callback(move |_| Msg::PlayChord(ch.clone()))}>{"\u{25b6}"}</button>
+                    <span>{"at note"}</span>
+                    <input class="inp" type="number" min="1" style="width:64px" value={(p.note_index + 1).to_string()}
+                           oninput={link.callback(move |e: InputEvent| Msg::PlacementNote(bar_idx, pos, input_value(&e)))} />
+                    <span style="color:var(--muted)">{beat_note}</span>
+                    <button type="button" class="btn small danger" title="Remove this chord change"
+                            onclick={link.callback(move |_| Msg::DeletePlacement(bar_idx, pos))}>{"\u{2715}"}</button>
+                </div>
+            });
+        }
+        rows.push(html! {
+            <button type="button" class="btn small" onclick={link.callback(move |_| Msg::AddPlacement(bar_idx))}>{"+ Chord change on a note"}</button>
+        });
+        html! { <div style="margin:2px 0 10px 44px">{rows}</div> }
+    }
+
     fn editor_view(&self, ctx: &Context<Self>) -> Html {
         let link = ctx.link();
         let song = self.song();
@@ -1193,6 +1451,7 @@ impl App {
                     {". Each bar\u{2019}s lyrics are matched to that same bar \u{2014} shown under its chord, and under its melody notes in Notation view. Separate lyric syllables with \"|\" (e.g. "}
                     <code>{"Morn-|ing light|is|break-ing"}</code>
                     {") to pin one syllable to each melody note. "}
+                    {"To change chord mid-bar, use \u{201c}+ Chord change on a note\u{201d} under the bar (or click a note in Notation view and use \u{201c}Place chord\u{201d}) \u{2014} the new chord then sounds exactly on that note during playback and in the Play Along view. "}
                     <b>{"Melody"}</b>{" is note names with optional durations: "}
                     <code>{"G4 B4 D5:8 A4:q."}</code>
                     {" (\u{201c}:q\u{201d}=quarter, \u{201c}:8\u{201d}=eighth, \u{201c}:h\u{201d}=half, \u{201c}R\u{201d}=rest; a trailing dot = dotted). Lyrics appear under the chord in every view."}
@@ -1224,6 +1483,7 @@ impl App {
                     </div>
                 </div>
                 {song.bars.iter().enumerate().map(|(i, bar)| html! {
+                    <div>
                     <div class={if i == self.selected_bar {"bar-edit selected"} else {"bar-edit"}}>
                         <div class="idx"><button type="button" class={if i == self.selected_bar {"selected"} else {""}} title="Practice from this bar"
                             onclick={link.callback(move |_| Msg::SelectBar(i))}>{format!("{}", i + 1)}</button></div>
@@ -1242,6 +1502,8 @@ impl App {
                             <button class="btn small" disabled={i + 1 >= song.bars.len()} onclick={link.callback(move |_| Msg::MoveBar(i, false))}>{"\u{2193}"}</button>
                             <button class="btn small danger" disabled={song.bars.len() <= 1} onclick={link.callback(move |_| Msg::DeleteBar(i))}>{"\u{2715}"}</button>
                         </div>
+                    </div>
+                    {self.placements_editor(ctx, i, bar)}
                     </div>
                 }).collect::<Html>()}
                 <button class="btn primary" onclick={link.callback(|_| Msg::AddBar)}>{"+ Add bar"}</button>
