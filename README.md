@@ -5,6 +5,10 @@ Create **songbooks** containing **songs**; every song is a sequence of **bars**,
 bar carries its own guitar-family **chord**, its **lyrics** and its **melody** — so lyrics
 are matched to bars exactly as the chords are.
 
+**Deployed:** web app at <https://kesi03.github.io/chordi-nation/> ·
+Windows Studio installer from the [v1.0.0 release](https://github.com/kesi03/chordi-nation/releases/tag/v1.0.0)
+(source: <https://github.com/kesi03/chordi-nation>)
+
 The same app runs in two ways:
 
 | Edition | How |
