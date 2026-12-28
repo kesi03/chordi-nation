@@ -1,0 +1,73 @@
+{
+  "name": "chordi-nation-studio",
+  "version": "1.0.0",
+  "description": "ChordiNation Studio — desktop (Electron) edition of the ChordiNation Rust/WASM songbook, notation, chord and tab manager",
+  "main": "electron/main.cjs",
+  "private": true,
+  "scripts": {
+    "web:dev": "trunk serve",
+    "build:web": "trunk build --release",
+    "studio": "electron .",
+    "studio:dev": "electron . --dev",
+    "build:studio": "npm run build:web && electron-builder",
+    "build:studio:dir": "npm run build:web && electron-builder --dir",
+    "build:studio:win": "npm run build:web && electron-builder --win",
+    "build:studio:mac": "npm run build:web && electron-builder --mac",
+    "build:studio:linux": "npm run build:web && electron-builder --linux"
+  },
+  "devDependencies": {
+    "electron": "^33.2.0",
+    "electron-builder": "^25.1.8"
+  },
+  "build": {
+    "appId": "com.chordinations.studio",
+    "productName": "ChordiNation Studio",
+    "files": [
+      "electron/**/*",
+      "package.json"
+    ],
+    "extraResources": [
+      {
+        "from": "dist",
+        "to": "dist",
+        "filter": [
+          "**/*"
+        ]
+      }
+    ],
+    "directories": {
+      "output": "release"
+    },
+    "win": {
+      "target": [
+        "nsis",
+        "portable"
+      ],
+      "icon": "electron/icon.png"
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "shortcutName": "ChordiNation Studio"
+    },
+    "mac": {
+      "category": "public.app-category.music",
+      "target": [
+        "dmg"
+      ],
+      "icon": "electron/icon.png"
+    },
+    "linux": {
+      "category": "AudioVideo",
+      "target": [
+        "AppImage",
+        "deb"
+      ],
+      "icon": "electron/icon.png"
+    }
+  },
+  "allowScripts": {
+    "electron@33.4.11": true
+  }
+}

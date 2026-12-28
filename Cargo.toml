@@ -1,0 +1,27 @@
+[package]
+name = "chordi-nation"
+version = "1.0.0"
+edition = "2021"
+description = "Browser music notation, songbook, chord, tab and play-along manager (Rust/WASM)"
+license = "MIT"
+
+[dependencies]
+yew = { version = "0.21", features = ["csr"] }
+wasm-bindgen = "0.2"
+wasm-bindgen-futures = "0.4"
+js-sys = "0.3"
+web-sys = { version = "0.3", features = [
+    "Window", "Document", "Element", "Node", "Navigator",
+    "HtmlInputElement", "HtmlSelectElement", "HtmlTextAreaElement",
+    "HtmlAudioElement", "HtmlAnchorElement", "HtmlElement",
+    "File", "FileReader", "FileList", "Blob", "BlobPropertyBag", "Url", "Storage",
+    "Event", "AudioContext", "AudioNode", "OscillatorNode", "OscillatorType",
+    "GainNode", "AudioParam", "AudioDestinationNode",
+] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1

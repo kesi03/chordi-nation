@@ -1,0 +1,6 @@
+/target
+/dist
+/node_modules
+/release
+check.log
+*.log
